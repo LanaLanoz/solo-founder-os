@@ -1,0 +1,204 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  name          String?
+  image         String?
+  password      String?        // Хеш пароля (scrypt) для Credentials auth
+  role          String         @default("USER") // USER | ADMIN
+  tokenVersion  Int            @default(0)      // инкремент инвалидирует старые JWT
+  createdAt     DateTime       @default(now())
+
+  brief         FounderBrief?
+  conversations Conversation[]
+  artifacts     Artifact[]
+  metrics       Metric[]
+  accounts      Account[]
+  sessions      Session[]
+  actionTokens  ActionToken[]
+  inviteUsages  InviteUsage[]
+  createdInvites InviteCode[]  @relation("InviteCreatedBy")
+}
+
+model FounderBrief {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // === Основной бриф: 7 ключевых вопросов (wizard onboarding) ===
+  businessName             String?   // 1. Название бизнеса / проекта
+  valueProposition         String?   // 2. Что делаете и какую ценность даёте
+  targetAudience           String?   // 3. Кто ваши клиенты
+  mainPain                 String?   // 4. Какую проблему решаете
+  revenueModel             String?   // 5. Как вы зарабатываете
+  currentStage             String?   // 6. На какой стадии проект
+  goalsShortTerm           String?   // 7. Главная цель на 3 месяца
+
+  // === Расширенные поля (необязательные, для будущих сценариев) ===
+  tagline                  String?
+  solutionDescription      String?
+  competitors              String?
+  competitiveAdvantage     String?
+  teamSize                 String?
+  techStack                String?
+  marketingChannels        String?
+  goalsLongTerm            String?
+  fundingStatus            String?
+  monthlyExpenses          String?
+  currentRevenue           String?
+  biggestRisk              String?
+  additionalNotes          String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Conversation {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agentType String    // CFO, CPO, CMO, CTO, COO, RISK
+  title     String?   // Заголовок разговора (автогенерация)
+
+  messages  Message[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([userId, agentType])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  role           String       // user, assistant, system
+  content        String       
+  createdAt      DateTime     @default(now())
+}
+
+model Artifact {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title     String
+  type      String   // document, plan, table, script, analysis
+  content   String    // Markdown контент
+  folder    String   @default("1. Рабочий стол/Активные проекты/Без названия")
+  sourceAgent String?  // Агент, из которого сохранён артефакт
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, folder])
+}
+
+model Metric {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  date      DateTime @default(now())
+  mrr       Float?
+  expenses  Float?
+  runway    Float?
+  nps       Int?
+  customers Int?     // Количество клиентов
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+}
+
+// === NextAuth v5 (Auth.js) модели ===
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? 
+  access_token      String? 
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? 
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@id([identifier, token])
+}
+
+/**
+ * Одноразовые токены действий:
+ * - password-reset — восстановление пароля;
+ * - email-change — подтверждение нового email.
+ *
+ * В БД хранится только SHA-256-хеш токена, сам токен уходит пользователю.
+ */
+model ActionToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  purpose   String   // password-reset | email-change
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  newEmail  String?  // только для email-change
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId, purpose])
+}
+
+/**
+ * Персональный инвайт-код.
+ * Использование фиксируется в InviteUsage, чтобы админ видел, кто пришёл по коду.
+ */
+model InviteCode {
+  id          String        @id @default(cuid())
+  code        String        @unique
+  note        String?
+  maxUses     Int           @default(1)
+  usedCount   Int           @default(0)
+  expiresAt   DateTime?
+  createdById String?
+  createdBy   User?         @relation("InviteCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  usages      InviteUsage[]
+  createdAt   DateTime      @default(now())
+
+  @@index([createdAt])
+}
+
+model InviteUsage {
+  id       String     @id @default(cuid())
+  inviteId String
+  invite   InviteCode @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  userId   String     @unique
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  usedAt   DateTime   @default(now())
+
+  @@index([inviteId])
+}
